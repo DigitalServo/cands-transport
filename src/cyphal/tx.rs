@@ -1,12 +1,10 @@
-use std::borrow::Borrow;
-
-use super::CyphalMiddleware;
+use super::{CyphalError, CyphalMiddleware};
 use super::defines::*;
 use super::crc::{crc_add, crc_add_byte};
 
 // Public functions
 impl <const MTU: usize> CyphalMiddleware<MTU> {
-    pub fn create_heartbeat_tx_data(&mut self) -> Result<Vec<CyphalTxPacket<MTU>>, Box<dyn std::error::Error>> {
+    pub fn create_heartbeat_tx_data(&mut self) -> Result<Vec<CyphalTxPacket<MTU>>, CyphalError> {
         let hb_sbject_id: u16 = 0x1d55; // HeardBeat subject-ID.
         let transfer_data: CyphalTxPacketFrame = CyphalTxPacketFrame {
             props: CyphalTxProps {
@@ -28,7 +26,7 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
         subject_id: u16,
         data: &[u8],
         data_size: usize
-    ) -> Result<Vec<CyphalTxPacket<MTU>>, Box<dyn std::error::Error>> {
+    ) -> Result<Vec<CyphalTxPacket<MTU>>, CyphalError> {
         let transfer_data: CyphalTxPacketFrame = CyphalTxPacketFrame {
             props: CyphalTxProps {
                 priority: CyphalPriority::Nominal,
@@ -50,7 +48,7 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
         port_id: u16,
         data: &[u8],
         data_size: usize
-    ) -> Result<Vec<CyphalTxPacket<MTU>>, Box<dyn std::error::Error>> {
+    ) -> Result<Vec<CyphalTxPacket<MTU>>, CyphalError> {
         let transfer_data: CyphalTxPacketFrame = CyphalTxPacketFrame {
             props: CyphalTxProps {
                 priority: CyphalPriority::Nominal,
@@ -72,7 +70,7 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
         port_id: u16,
         data: &[u8],
         data_size: usize
-    ) -> Result<Vec<CyphalTxPacket<MTU>>, Box<dyn std::error::Error>> {
+    ) -> Result<Vec<CyphalTxPacket<MTU>>, CyphalError> {
         let transfer_data: CyphalTxPacketFrame = CyphalTxPacketFrame {
             props: CyphalTxProps {
                 priority: CyphalPriority::Nominal,
@@ -91,44 +89,24 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
 
 // Private functions
 impl <const MTU: usize> CyphalMiddleware<MTU> {
-    fn create_packet<T: Borrow<CyphalTxPacketFrame>>(&self, transfer_data: T) -> Result<Vec<CyphalTxPacket<MTU>>, Box<dyn std::error::Error>> {
-        let transfer_data: &CyphalTxPacketFrame = transfer_data.borrow();
-        let pl_mtu: u8 = self.tx_get_presentation_layer_mtu();
-        let can_id: u32 = match self.tx_make_can_id(transfer_data, self.can_instance.node_id) {
-            Ok(x) => x,
-            Err(err) => return Err(err)
-        };
-        if can_id > 0 {
-            if transfer_data.payload_size <= pl_mtu as usize {
-                match self.handle_single_frame(can_id, transfer_data) {
-                    Ok(x) => Ok(vec![x]),
-                    Err(err) => Err(err)
-                }
-            }
-            else {
-                match self.handle_multi_frame(can_id, transfer_data) {
-                    Ok(x) => Ok(x),
-                    Err(err) => Err(err)
-                }
-            }
-        }
-        else {
-            Err("INVALID CAN ID".into())
+    fn create_packet(&self, transfer_data: CyphalTxPacketFrame) -> Result<Vec<CyphalTxPacket<MTU>>, CyphalError> {
+        let can_id: u32 = self.tx_make_can_id(&transfer_data, self.can_instance.node_id)?;
+        if transfer_data.payload_size <= self.tx_get_presentation_layer_mtu() as usize {
+            Ok(vec![self.handle_single_frame(can_id, &transfer_data)?])
+        } else {
+            self.handle_multi_frame(can_id, &transfer_data)
         }
     }
 
-    fn handle_single_frame(&self, xid: u32, transfer_data: &CyphalTxPacketFrame) -> Result<CyphalTxPacket<MTU>, Box<dyn std::error::Error>> {
+    fn handle_single_frame(&self, xid: u32, transfer_data: &CyphalTxPacketFrame) -> Result<CyphalTxPacket<MTU>, CyphalError> {
         if transfer_data.payload.len() != transfer_data.payload_size {
-            return Err("INVALID PAYLOAD LENGTH".into());
+            return Err(CyphalError::InvalidPayloadLength);
         };
 
-        let frame_payload_size: usize = match Self::tx_round_frame_payload_sizeup(transfer_data.payload_size + 1) {
-            Ok(x) => x,
-            Err(err) => return Err(err)
-        };
+        let frame_payload_size: usize = Self::tx_round_frame_payload_sizeup(transfer_data.payload_size + 1)?;
 
         if frame_payload_size > self.can_instance.mtu_bytes {
-            return Err("INVALID FRAME LENGTH".into());
+            return Err(CyphalError::InvalidFrameLength);
         };
 
         let mut payload: [u8; MTU] = [0; MTU];
@@ -136,17 +114,14 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
             payload[i] = transfer_data.payload[i];
         }
 
-        match Self::tx_make_tail_byte(true, true, true, transfer_data.props.transfer_id) {
-            Ok(tail_byte) => payload[frame_payload_size - 1] = tail_byte,
-            Err(err) => return Err(err)
-        };
+        payload[frame_payload_size - 1] = Self::tx_make_tail_byte(true, true, INITIAL_TOGGLE_STATE, transfer_data.props.transfer_id);
 
         let payload_size: usize = frame_payload_size;
         
         Ok(CyphalTxPacket { xid, payload, payload_size })
     }
 
-    fn handle_multi_frame(&self, xid: u32, transfer_data: &CyphalTxPacketFrame) -> Result<Vec<CyphalTxPacket<MTU>>, Box<dyn std::error::Error>> {
+    fn handle_multi_frame(&self, xid: u32, transfer_data: &CyphalTxPacketFrame) -> Result<Vec<CyphalTxPacket<MTU>>, CyphalError> {
 
         let pl_mtu: u8 = self.tx_get_presentation_layer_mtu();
 
@@ -206,10 +181,7 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
             }
 
             // Finalize the frame.
-            match Self::tx_make_tail_byte(start_of_transfer, offset >= payload_size_with_crc, toggle, transfer_data.props.transfer_id) {
-                Ok(tail_byte) => payload[frame_offset] = tail_byte,
-                Err(err) => return Err(err)
-            };
+            payload[frame_offset] = Self::tx_make_tail_byte(start_of_transfer, offset >= payload_size_with_crc, toggle, transfer_data.props.transfer_id);
 
             start_of_transfer = false;
             toggle = !toggle;
@@ -239,12 +211,12 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
     fn tx_make_message_session_specifier(
         subject_id: u16,
         src_node_id: u8
-    ) -> Result<u32, Box<dyn std::error::Error>> {
+    ) -> Result<u32, CyphalError> {
         if src_node_id > CYPHAL_NODE_ID_MAX {
-            return Err("INVALID NODE ID".into())
+            return Err(CyphalError::InvalidNodeId)
         };
         if subject_id > CYPHAL_SUBJECT_ID_MAX {
-            return Err("INVALID SUBJECT ID".into())
+            return Err(CyphalError::InvalidSubjectId)
         };
 
         let tmp: u32 = subject_id as u32 | (CYPHAL_SUBJECT_ID_MAX + 1) as u32 | ((CYPHAL_SUBJECT_ID_MAX + 1) * 2) as u32;
@@ -256,15 +228,15 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
         request_not_response: bool,
         src_node_id: CyphalNodeID,
         dst_node_id: CyphalNodeID,
-    ) -> Result<u32, Box<dyn std::error::Error>> {
+    ) -> Result<u32, CyphalError> {
         if src_node_id > CYPHAL_NODE_ID_MAX {
-            return Err("INVALID SRC NODE ID".into());
+            return Err(CyphalError::InvalidNodeId);
         }
         if dst_node_id > CYPHAL_NODE_ID_MAX {
-            return Err("INVALID DST NODE ID".into());
+            return Err(CyphalError::InvalidNodeId);
         }
         if service_id > CYPHAL_SERVICE_ID_MAX {
-            return Err("INVALID SERVICE ID".into());
+            return Err(CyphalError::InvalidServiceId);
         }
         let mut ret: u32 = 0;
         ret |= src_node_id as u32;
@@ -276,79 +248,53 @@ impl <const MTU: usize> CyphalMiddleware<MTU> {
         Ok(ret)
     }
     
-    fn tx_make_can_id(&self, transfer_data: &CyphalTxPacketFrame, local_node_id: u8) -> Result<u32, Box<dyn std::error::Error>> {
-        let pl_mtu: u8 = self.tx_get_presentation_layer_mtu();
+    fn tx_make_can_id(&self, transfer_data: &CyphalTxPacketFrame, local_node_id: u8) -> Result<u32, CyphalError> {
+        let props: &CyphalTxProps = &transfer_data.props;
 
-        let mut out: u32 = 0;
-
-        if transfer_data.props.transfer_kind == CyphalTransferKind::Message &&
-            transfer_data.props.remote_node_id ==  CYPHAL_NODE_ID_UNSET &&
-            transfer_data.props.port_id <= CYPHAL_SUBJECT_ID_MAX
-        {
-            out = if local_node_id <= CYPHAL_NODE_ID_MAX {
-                match Self::tx_make_message_session_specifier(transfer_data.props.port_id, local_node_id) {
-                    Ok(x) => x,
-                    Err(err) => return Err(err)
+        let session_specifier: u32 = match props.transfer_kind {
+            CyphalTransferKind::Message if local_node_id <= CYPHAL_NODE_ID_MAX => {
+                Self::tx_make_message_session_specifier(props.port_id, local_node_id)?
+            },
+            CyphalTransferKind::Message => {
+                // Anonymous multi-frame message transfers are not allowed.
+                if transfer_data.payload_size > self.tx_get_presentation_layer_mtu() as usize {
+                    return Err(CyphalError::AnonymousTransferNotAllowed);
                 }
-            }
-            else if transfer_data.payload_size <= pl_mtu as usize {
-                let c: u8 = match crc_add(CRC_INITIAL, transfer_data.payload_size, &transfer_data.payload) {
-                    Ok(x) => (x & CYPHAL_NODE_ID_MAX as u16) as u8,
-                    Err(err) => return Err(err) 
-                };
-                match Self::tx_make_message_session_specifier(transfer_data.props.port_id, c) {
-                    Ok(x) => x| FLAG_ANONYMOUS_MESSAGE,
-                    Err(err) => return Err(err)
+                let crc: u16 = crc_add(CRC_INITIAL, transfer_data.payload_size, &transfer_data.payload)?;
+                let pseudo_node_id: u8 = (crc & CYPHAL_NODE_ID_MAX as u16) as u8;
+                Self::tx_make_message_session_specifier(props.port_id, pseudo_node_id)? | FLAG_ANONYMOUS_MESSAGE
+            },
+            CyphalTransferKind::Request | CyphalTransferKind::Response => {
+                // Anonymous service transfers are not allowed.
+                if local_node_id > CYPHAL_NODE_ID_MAX {
+                    return Err(CyphalError::AnonymousTransferNotAllowed);
                 }
-            }
-            else {
-                // Anonymous multi-frame message trs are not allowed.
-                return Err("INVALID_ARGUMENT".into());
-            };
-        } else if ((transfer_data.props.transfer_kind == CyphalTransferKind::Request) ||(transfer_data.props.transfer_kind == CyphalTransferKind::Response)) &&
-            (transfer_data.props.remote_node_id <= CYPHAL_NODE_ID_MAX) &&
-            (transfer_data.props.port_id <= CYPHAL_SERVICE_ID_MAX)
-        {
-            out = if local_node_id <= CYPHAL_NODE_ID_MAX {
-                match Self::tx_make_service_session_specifier(
-                    transfer_data.props.port_id,
-                    transfer_data.props.transfer_kind == CyphalTransferKind::Request,
+                Self::tx_make_service_session_specifier(
+                    props.port_id,
+                    props.transfer_kind == CyphalTransferKind::Request,
                     local_node_id,
-                    transfer_data.props.remote_node_id
-                ) {
-                    Ok(x) => x,
-                    Err(err) => return Err(err)
-                }
-            }
-            else {
-                return Err("INVALID_ARGUMENT".into())  // Anonymous service transfers are not allowed.
-            }
-        }
+                    props.remote_node_id
+                )?
+            },
+        };
 
-        if out > 0 {
-            Ok(out | ((transfer_data.props.priority as u32) << OFFSET_PRIORITY))
-        } else {
-            Err("INVALID ID".into())
-        }
+        Ok(session_specifier | ((props.priority as u32) << OFFSET_PRIORITY))
     }
 
-    fn tx_round_frame_payload_sizeup(x: usize) -> Result<usize, Box<dyn std::error::Error>> {
+    fn tx_round_frame_payload_sizeup(x: usize) -> Result<usize, CyphalError> {
         if x >= 65 {
-            return Err("INVALID DATA FRAME".into());
+            return Err(CyphalError::InvalidFrameLength);
         };
         Ok(CAN_DLC_TO_DLEN[CAN_DLEN_TO_DLC[x] as usize] as usize)
     }
 
-    fn tx_make_tail_byte(start_of_transfer: bool, end_of_transfer: bool, toggle: bool, transfer_id: CyphalTransferID) -> Result<u8, Box<dyn std::error::Error>> {
-        if start_of_transfer && toggle != INITIAL_TOGGLE_STATE {
-            return Err("INVALID BYTE PARSING".into());
-        }
+    fn tx_make_tail_byte(start_of_transfer: bool, end_of_transfer: bool, toggle: bool, transfer_id: CyphalTransferID) -> u8 {
         let mut ret: u8 = 0;
         ret |= if start_of_transfer { TAIL_START_OF_TRANSFER } else { 0 };
         ret |= if end_of_transfer { TAIL_END_OF_TRANSFER } else { 0 };
         ret |= if toggle { TAIL_TOGGLE } else { 0 };
         ret |= transfer_id & CYPHAL_TRANSFER_ID_MAX;
 
-        Ok(ret)
+        ret
     }
 }

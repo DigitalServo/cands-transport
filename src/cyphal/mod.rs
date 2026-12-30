@@ -4,8 +4,14 @@ pub use defines::*;
 mod tx;
 mod rx;
 mod crc;
+mod error;
+
+#[cfg(test)]
+mod tests;
 
 pub use crc::*;
+pub use error::CyphalError;
+pub use rx::CyphalRxAssembler;
 
 pub struct CyphalMiddleware <const MTU: usize> {
     can_instance: CyphalInstance<MTU>,

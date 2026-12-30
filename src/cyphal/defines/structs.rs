@@ -1,5 +1,5 @@
 use super::*;
-use crate::cyphal::crc_add;
+use crate::cyphal::{crc_add, CyphalError};
 
 pub struct CyphalInstance<const MTU: usize> {
     pub(crate) mtu_bytes: usize,
@@ -73,7 +73,7 @@ pub struct CyphalRxFrame {
 }
 
 impl CyphalRxFrame {
-    pub fn calculate_crc(&self) -> Result<[u8; CRC_SIZE_BYTES as usize], Box<dyn std::error::Error>> {
+    pub fn calculate_crc(&self) -> Result<[u8; CRC_SIZE_BYTES as usize], CyphalError> {
         let crc = crc_add(CRC_INITIAL, self.payload_size, &self.payload)?;
         Ok([(crc >> BITS_PER_BYTE) as u8, (crc & BYTE_MAX) as u8])
     }

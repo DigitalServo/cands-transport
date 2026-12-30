@@ -1,3 +1,4 @@
+use super::CyphalError;
 use super::defines::*;
 
 pub fn crc_add_byte(crc: u16, byte: u8) -> u16 {
@@ -17,9 +18,9 @@ pub fn crc_add_byte(crc: u16, byte: u8) -> u16 {
     out
 }
 
-pub fn crc_add(crc: u16, size: usize, data: &[u8]) -> Result<u16, Box<dyn std::error::Error>>{
+pub fn crc_add(crc: u16, size: usize, data: &[u8]) -> Result<u16, CyphalError>{
     if data.len() != size {
-        return Err("INVALID DATA LENGTH".into());
+        return Err(CyphalError::InvalidPayloadLength);
     };
 
     let mut out: u16 = crc;
